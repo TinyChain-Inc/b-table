@@ -7,9 +7,11 @@ use std::{
 
 use b_tree::Key;
 
-use crate::IndexStack;
-use crate::schema::{ColumnRange, IndexSchema, Schema};
-use super::PRIMARY;
+use crate::{
+    IndexStack,
+    schema::{ColumnRange, IndexSchema, Schema},
+};
+use super::validate_index_name;
 
 #[inline]
 fn selected_columns<'a, 'b, K, V>(
@@ -82,13 +84,7 @@ pub(crate) fn valid_schema<S: Schema>(schema: &S) -> Result<(), io::Error> {
 
     let mut names = HashSet::with_capacity(schema.auxiliary().len());
     for (index_name, index) in schema.auxiliary() {
-        freqfs::validate_name(index_name)?;
-        if index_name == PRIMARY {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("reserved Table index name: {index_name}"),
-            ));
-        }
+        validate_index_name(index_name)?;
         if !names.insert(index_name.as_str()) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,

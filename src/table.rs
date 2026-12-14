@@ -22,6 +22,19 @@ pub use table_lock::TableLock;
 
 const PRIMARY: &str = "primary";
 
+/// Validate an auxiliary index name before using it as a storage entry.
+pub fn validate_index_name(name: &str) -> io::Result<()> {
+    freqfs::validate_name(name)?;
+    if name == PRIMARY {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("reserved Table index name: {name}"),
+        ));
+    }
+
+    Ok(())
+}
+
 /// The maximum number of values in a stack-allocated [`Row`]
 pub const ROW_STACK_SIZE: usize = 32;
 
