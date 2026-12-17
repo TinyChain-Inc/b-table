@@ -13,11 +13,22 @@ pub struct RowCollator<C> {
 }
 
 impl<C> RowCollator<C> {
-    pub(super) fn new(
-        indices: Vec<usize>,
+    pub(super) fn new<I: Eq>(
+        columns: &[I],
+        index: &[I],
         collator: b_tree::RangeCollator<C>,
         reverse: bool,
     ) -> Self {
+        let indices = index
+            .iter()
+            .map(|column| {
+                columns
+                    .iter()
+                    .position(|candidate| candidate == column)
+                    .expect("schema column")
+            })
+            .collect();
+
         Self {
             indices,
             collator,

@@ -1,20 +1,20 @@
 use std::{
     collections::{BTreeMap, HashMap},
     io,
-    ops::ControlFlow,
     sync::Arc,
 };
 
 use b_tree::BTreeLock;
 use b_tree::collate::CollateRef;
 use freqfs::{DirLock, FileLoad, FileSave};
+use futures::TryStreamExt;
 use safecast::AsType;
 
-use crate::schema::{Schema, TableSchema};
-use crate::{IndexStack, Node, Row};
 use super::table_state::TableState;
 use super::table_utils::bad_key;
-use super::{PRIMARY, Table, TableReadGuard, TableWriteGuard};
+use super::{PRIMARY, RowCollator, Table, TableReadGuard, TableWriteGuard};
+use crate::schema::{IndexId, IndexSchema, Range, Schema, TableSchema};
+use crate::{IndexStack, Node, Row};
 
 /// A futures-aware read-write lock on a [`Table`]
 pub struct TableLock<S, IS, C, FE> {
@@ -153,6 +153,26 @@ where
     C: b_tree::collate::Collate<Value = S::Value> + Clone + Send + Sync + 'static,
     FE: AsType<Node<S::Value>> + Send + Sync + FileLoad,
 {
+    /// Compare full rows in the index order selected by the range and order.
+    pub fn row_collator(
+        &self,
+        range: &Range<S::Id, S::Value>,
+        order: &[S::Id],
+        reverse: bool,
+    ) -> io::Result<RowCollator<C>> {
+        let index = match self.schema.query_index(range.inner(), order)? {
+            IndexId::Primary => &self.primary,
+            IndexId::Auxiliary(name) => &self.auxiliary[name],
+        };
+
+        Ok(RowCollator::new(
+            self.primary.schema().columns(),
+            index.schema().columns(),
+            index.collator().clone(),
+            reverse,
+        ))
+    }
+
     /// Resolve one semantic primary key without acquiring auxiliary indexes.
     pub async fn get_row(&self, key: &[S::Value]) -> io::Result<Option<Row<S::Value>>> {
         if key.len() != self.schema.key().len() {
@@ -197,10 +217,6 @@ where
     where
         S::Value: Default,
     {
-        use futures::TryStreamExt;
-
-        use crate::IndexSchema;
-
         let invalid = |message| freqfs::IntegrityError::invalid_data(message);
 
         {
@@ -284,15 +300,12 @@ where
         }
 
         for index in self.auxiliary.values() {
-            let mut actual = 0_u64;
-            index
+            let actual = index
                 .read()
                 .await
-                .visit(b_tree::Range::<S::Value>::default(), false, |_| {
-                    actual += 1;
-                    Ok::<_, io::Error>(ControlFlow::Continue(()))
-                })
+                .count(&b_tree::Range::<S::Value>::default())
                 .await?;
+
             if actual != count {
                 return Err(invalid("inconsistent Table index count"));
             }

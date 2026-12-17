@@ -27,6 +27,11 @@ same fallible validator before delegating storage.
 `TableLock::get_row` and `contains` acquire only the primary index, preserving
 semantic-prefix uniqueness checks. Presence checks do not clone row values.
 
+Use `read_batch` on a table read guard to read one leaf's matching rows. It
+resolves auxiliary-index entries against the guarded primary index and returns
+the complete index key for resuming the scan. `row_collator` derives the matching
+comparator from immutable index metadata.
+
 Run `cargo test --all-targets --all-features` to include the native integration tests.
 
 Callers supply a schema implementation, collator, and delegated directory.

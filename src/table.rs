@@ -151,7 +151,7 @@ where
     pub async fn count(&self, range: Range<S::Id, S::Value>) -> Result<u64, io::Error> {
         let range = range.into_inner();
         let index = self.schema.query_index(&range, &[])?;
-        self.state.count(index, range, self.schema.key()).await
+        self.state.count(index, range).await
     }
 
     /// Return `true` if the given [`Range`] of this [`Table`] does not contain any rows.
@@ -175,6 +175,23 @@ where
         let index = self.schema.query_index(&range, order)?;
         self.state
             .rows(index, range, reverse, self.schema.key())
+            .await
+    }
+
+    /// Read one leaf's matching rows in the chosen index order. The returned
+    /// index key resumes the same range, order, and direction on a subsequent
+    /// call. Auxiliary lookups use the primary index under this same guard.
+    pub async fn read_batch(
+        &self,
+        range: Range<S::Id, S::Value>,
+        order: &[S::Id],
+        reverse: bool,
+        after: Option<&[S::Value]>,
+    ) -> io::Result<Option<(Vec<Row<S::Value>>, b_tree::Key<S::Value>)>> {
+        let range = range.into_inner();
+        let index = self.schema.query_index(&range, order)?;
+        self.state
+            .read_batch(index, range, reverse, after, self.schema.key())
             .await
     }
 
