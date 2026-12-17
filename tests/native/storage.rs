@@ -20,7 +20,8 @@ async fn paired_rows_and_collator_share_index_order_after_guard_release() -> io:
     )
     .await?;
 
-    for (key, down) in [(1, 30), (2, 10), (3, 20)] {
+    for key in 1..=24 {
+        let down = if key == 1 { 30 } else { 10 };
         table
             .write()
             .await
@@ -36,8 +37,8 @@ async fn paired_rows_and_collator_share_index_order_after_guard_release() -> io:
     }
 
     for (order, expected) in [
-        (vec![], vec![1, 2, 3]),
-        (vec!["down".to_owned()], vec![2, 3, 1]),
+        (vec![], (1..=24).collect::<Vec<_>>()),
+        (vec!["down".to_owned()], (2..=24).chain([1]).collect()),
     ] {
         for reverse in [false, true] {
             let (rows, collator) = {
@@ -46,6 +47,25 @@ async fn paired_rows_and_collator_share_index_order_after_guard_release() -> io:
             };
 
             let rows: Vec<_> = rows.try_collect().await?;
+            let range = Range::default();
+            let batch_order = table.row_collator(&range, &order, reverse)?;
+            let mut after: Option<b_tree::Key<Value>> = None;
+            let mut scanned = Vec::new();
+            loop {
+                let batch = table
+                    .read()
+                    .await
+                    .read_batch(range.clone(), &order, reverse, after.as_deref())
+                    .await?;
+                let Some((batch, next)) = batch else { break };
+
+                scanned.extend(batch);
+                after = Some(next);
+                drop(table.try_write()?);
+            }
+
+            assert_eq!(scanned, rows);
+
             let mut expected = expected.clone();
             if reverse {
                 expected.reverse();
@@ -59,7 +79,8 @@ async fn paired_rows_and_collator_share_index_order_after_guard_release() -> io:
 
             assert!(
                 rows.windows(2)
-                    .all(|pair| collator.cmp(&pair[0], &pair[1]).is_lt())
+                    .all(|pair| collator.cmp(&pair[0], &pair[1]).is_lt()
+                        && batch_order.cmp(&pair[0], &pair[1]).is_lt())
             );
 
             // Retaining the comparator must not retain a native storage guard.

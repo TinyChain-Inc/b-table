@@ -13,15 +13,15 @@ use self::observations::INDEXED_CLONES;
 
 #[path = "../examples/support/adapters.rs"]
 mod adapters;
-#[path = "common/directory.rs"]
-mod directory;
-#[path = "common/observations.rs"]
-mod observations;
 #[path = "native/benchmark.rs"]
 mod benchmark;
 #[path = "native/concurrency.rs"]
 mod concurrency;
+#[path = "common/directory.rs"]
+mod directory;
 #[path = "native/mutation.rs"]
 mod mutation;
+#[path = "common/observations.rs"]
+mod observations;
 #[path = "native/storage.rs"]
 mod storage;

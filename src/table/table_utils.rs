@@ -7,11 +7,11 @@ use std::{
 
 use b_tree::Key;
 
+use super::validate_index_name;
 use crate::{
     IndexStack,
     schema::{ColumnRange, IndexSchema, Schema},
 };
-use super::validate_index_name;
 
 #[inline]
 fn selected_columns<'a, 'b, K, V>(

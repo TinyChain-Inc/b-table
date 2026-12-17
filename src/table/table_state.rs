@@ -1,15 +1,15 @@
 use std::{collections::HashMap, fmt, io, sync::Arc};
 
-use b_tree::BTree;
 use b_tree::collate::Collate;
+use b_tree::{BTree, Key};
 use freqfs::{DirDeref, DirReadGuardOwned, DirWriteGuardOwned, FileLoad};
 use futures::future;
 use futures::stream::TryStreamExt;
 use safecast::AsType;
 
+use super::table_utils::{borrow_columns, index_range_for, prefix_extractor};
 use crate::schema::{IndexId, IndexSchema, Range};
 use crate::{ColumnRange, IndexStack, Node, Row, RowCollator};
-use super::table_utils::{borrow_columns, index_range_for, prefix_extractor};
 
 type ScopedRows<'a, V> =
     std::pin::Pin<Box<dyn futures::Stream<Item = Result<Row<V>, io::Error>> + Send + 'a>>;
@@ -93,22 +93,14 @@ where
     G: DirDeref<Entry = FE> + Clone + Send + Sync,
     Range<IS::Id, IS::Value>: fmt::Debug,
 {
-    pub(super) async fn count<'a>(
-        &'a self,
+    pub(super) async fn count(
+        &self,
         index: IndexId<'_>,
-        range: HashMap<IS::Id, ColumnRange<IS::Value>>,
-        key_columns: &'a [IS::Id],
+        mut range: HashMap<IS::Id, ColumnRange<IS::Value>>,
     ) -> Result<u64, io::Error> {
-        // Zero-field projection retains scan collator and validation without
-        // cloning values that this predicate would immediately discard.
-        let mut rows = self.select(index, range, false, &[], key_columns).await?;
-
-        let mut count = 0;
-        while let Some(_row) = rows.try_next().await? {
-            count += 1;
-        }
-
-        Ok(count)
+        let index = self.get_index(index).expect("selected schema index");
+        let index_range = index_range_for(index.schema().columns(), &mut range);
+        index.count(&index_range).await
     }
 
     pub(super) async fn is_empty<'a>(
@@ -156,19 +148,13 @@ where
     {
         let index = self.get_index(index).expect("selected schema index");
         let columns = self.primary.schema().columns();
-        let positions = index
-            .schema()
-            .columns()
-            .iter()
-            .map(|column| {
-                columns
-                    .iter()
-                    .position(|candidate| candidate == column)
-                    .expect("schema column")
-            })
-            .collect();
+        let collator = RowCollator::new(
+            columns,
+            index.schema().columns(),
+            index.collator().clone(),
+            reverse,
+        );
 
-        let collator = RowCollator::new(positions, index.collator().clone(), reverse);
         let rows = Self::index_rows(
             &self.primary,
             index.clone(),
@@ -180,6 +166,54 @@ where
         .await?;
 
         Ok((rows, collator))
+    }
+
+    pub(super) async fn read_batch(
+        &self,
+        index: IndexId<'_>,
+        mut range: HashMap<IS::Id, ColumnRange<IS::Value>>,
+        reverse: bool,
+        after: Option<&[IS::Value]>,
+        key_columns: &[IS::Id],
+    ) -> io::Result<Option<(Vec<Row<IS::Value>>, Key<IS::Value>)>> {
+        let index = self.get_index(index).expect("selected schema index");
+        let stored = index.schema().columns();
+        let range = index_range_for(stored, &mut range);
+        // A native read can carry large inline values through nested seeks.
+        // Box it here so callers can scan while polling other storage futures.
+        let mut rows = Box::pin(index.read_batch(&range, reverse, after)).await?;
+        let Some(next) = rows.last().cloned() else {
+            return Ok(None);
+        };
+
+        let columns = self.primary.schema().columns();
+        if stored != columns {
+            if columns.iter().all(|column| stored.contains(column)) {
+                let project = prefix_extractor(stored, columns);
+                for row in &mut rows {
+                    *row = project(std::mem::take(row));
+                }
+            } else {
+                let key = prefix_extractor(stored, key_columns);
+                for row in &mut rows {
+                    let key = key(std::mem::take(row));
+                    *row = Box::pin(Self::required_row(&self.primary, &key)).await?;
+                }
+            }
+        }
+
+        Ok(Some((rows, next)))
+    }
+
+    async fn required_row(
+        primary: &BTree<IS, C, G>,
+        key: &[IS::Value],
+    ) -> io::Result<Row<IS::Value>> {
+        primary
+            .get(key)
+            .await
+            .map_err(freqfs::IntegrityError::from_read)?
+            .ok_or_else(|| freqfs::IntegrityError::invalid_data("missing primary row"))
     }
 
     async fn index_rows<'s>(
@@ -225,8 +259,7 @@ where
             keys
         };
 
-        // Public selection rejects empty columns; internal predicates use them
-        // to consume row presence without copying stored fields.
+        // The emptiness check projects zero columns to avoid copying stored fields.
         if covering {
             Ok(keys)
         } else {
@@ -234,21 +267,9 @@ where
             let rows = keys
                 .map_ok(move |key| {
                     let index = index.clone();
-                    async move {
-                        index
-                            .get(&key)
-                            .await
-                            .map_err(freqfs::IntegrityError::from_read)
-                    }
+                    async move { Self::required_row(&index, &key).await }
                 })
-                .try_buffered(num_cpus::get())
-                .and_then(|row| {
-                    future::ready(
-                        row.ok_or_else(|| {
-                            freqfs::IntegrityError::invalid_data("missing primary row")
-                        }),
-                    )
-                });
+                .try_buffered(num_cpus::get());
 
             let columns = primary.schema().columns();
             if columns == select {
